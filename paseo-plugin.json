@@ -1,0 +1,5 @@
+{
+  "id": "paseo-next-prompt",
+  "name": "Next Prompt",
+  "requirements": { "paseo": ">=0.21.0", "app": ">=0.20.3" }
+}
