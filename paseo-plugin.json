@@ -1,5 +1,18 @@
 {
   "id": "paseo-next-prompt",
   "name": "Next Prompt",
-  "requirements": { "paseo": ">=0.21.0", "app": ">=0.20.3" }
+  "description": "Predict likely follow-up prompts after each completed agent turn and preview them inline in the composer.",
+  "media": [
+    "assets/screenshot.png"
+  ],
+  "requirements": { "paseo": ">=0.21.0", "app": ">=0.20.3" },
+  "build": [
+    ["npm", "ci", "--omit=dev", "--ignore-scripts"]
+  ],
+  "translations": {
+    "zh-CN": {
+      "name": "Next Prompt",
+      "description": "在每轮 Agent 回复完成后预测下一条可能输入的提示词，并在输入框内联预览。"
+    }
+  }
 }

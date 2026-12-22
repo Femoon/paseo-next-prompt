@@ -1,8 +1,24 @@
 {
-  "name": "paseo-next-prompt",
-  "private": true,
-  "version": "0.0.0",
+  "name": "@oianthony/paseo-next-prompt",
+  "version": "0.1.0",
+  "description": "Predict likely follow-up prompts after each completed agent turn and preview them inline in the composer.",
+  "author": "OiAnthony",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OiAnthony/paseo-next-prompt.git"
+  },
+  "homepage": "https://github.com/OiAnthony/paseo-next-prompt#readme",
+  "bugs": {
+    "url": "https://github.com/OiAnthony/paseo-next-prompt/issues"
+  },
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "prompt",
+    "autocomplete",
+    "prediction"
+  ],
   "files": [
     "LICENSE",
     "paseo-plugin.json",
@@ -14,7 +30,9 @@
     "index.server.tsx",
     "client/",
     "server/",
-    "shared/"
+    "shared/",
+    "assets/",
+    "npm-shrinkwrap.json"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

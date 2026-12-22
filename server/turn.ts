@@ -26,10 +26,29 @@ function excerpt(text: string, budget: number) {
   return decode(ids.slice(0, half)) + "…" + decode(ids.slice(-half));
 }
 
+const INTERNAL_MESSAGE_ID_PREFIX = "paseo-internal:";
+const AUTOMATED_PROMPT_PATTERN = /^\[(?:paseo-[a-z0-9-]+|genui)\]\s/;
+
+function isAutomatedPrompt(item: { text: string; messageId?: string; clientMessageId?: string }) {
+  return (
+    item.clientMessageId?.startsWith(INTERNAL_MESSAGE_ID_PREFIX) === true ||
+    item.messageId?.startsWith(INTERNAL_MESSAGE_ID_PREFIX) === true ||
+    AUTOMATED_PROMPT_PATTERN.test(item.text.trimStart())
+  );
+}
+
 function parts(entries: Entry[]) {
+  const skippedTurns = new Set<string>();
+  for (const { turnId, item } of entries) {
+    if (turnId && item.type === "user_message" && isAutomatedPrompt(item)) {
+      skippedTurns.add(turnId);
+    }
+  }
   const history: Part[] = [];
-  for (const { item } of entries) {
+  for (const { turnId, item } of entries) {
+    if (turnId && skippedTurns.has(turnId)) continue;
     if (item.type === "user_message" || item.type === "assistant_message") {
+      if (item.type === "user_message" && isAutomatedPrompt(item)) continue;
       const text = item.text.trim();
       if (text) history.push({ role: item.type === "user_message" ? "user" : "assistant", text });
     } else if (item.type === "tool_call" && item.status !== "running") {
@@ -73,19 +92,21 @@ export function shake(history: Part[]) {
 export async function readContext(timeline: PaseoAgentTimelineHandle, turnId: string, signal: AbortSignal) {
   let page = await timeline.refetch({ direction: "tail", limit: 120, wholeTurns: true });
   const latest = page.entries.filter(entry => entry.turnId === turnId);
-  if (page.entries.at(-1)?.turnId !== turnId || !latest.some(e => e.item.type === "user_message")) return null;
-  const history = parts(page.entries);
+  const request = latest.find(entry => entry.item.type === "user_message")?.item;
+  if (page.entries.at(-1)?.turnId !== turnId || request?.type !== "user_message" || isAutomatedPrompt(request)) {
+    return null;
+  }
+  const pages: Entry[][] = [page.entries];
   while (page.hasOlder && page.startCursor) {
     if (signal.aborted) return null;
     const cursor = page.startCursor;
     page = await timeline.refetch({ direction: "before", cursor, limit: 200 });
     if (page.staleCursor || page.epoch !== cursor.epoch || !page.entries.length ||
         (page.startCursor && page.startCursor.seq >= cursor.seq)) return null;
-    history.unshift(...parts(page.entries));
+    pages.push(page.entries);
   }
-  const request = latest.find(entry => entry.item.type === "user_message")?.item;
-  const prompt = shake(history);
-  if (!prompt || request?.type !== "user_message") return null;
+  const prompt = shake(parts(pages.reverse().flat()));
+  if (!prompt) return null;
   return { prompt, request: request.text.trim() };
 }
 
