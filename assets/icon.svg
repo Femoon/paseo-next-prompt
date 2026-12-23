@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Next Prompt</title>
+  <defs>
+    <linearGradient id="surface" x2=".65" y2="1">
+      <stop stop-color="#273458"/>
+      <stop offset=".48" stop-color="#151b3b"/>
+      <stop offset="1" stop-color="#100e26"/>
+    </linearGradient>
+    <linearGradient id="bubble" x1=".04" y1=".12" x2=".88" y2=".88">
+      <stop stop-color="#71f5e8"/>
+      <stop offset=".46" stop-color="#77c1ff"/>
+      <stop offset="1" stop-color="#a58aff"/>
+    </linearGradient>
+    <linearGradient id="star" x2=".35" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#c4eaff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="url(#surface)"/>
+  <rect x="3" y="3" width="506" height="506" rx="115" fill="none" stroke="#a6bffe" stroke-opacity=".14" stroke-width="6"/>
+  <path fill="url(#bubble)" d="M166 114h127c-16 19-12 46 14 54 37 11 43 17 54 54 8 26 35 30 54 14v46c0 56-37 94-94 94h-86l-84 54c-10 6-22-1-21-13l7-45c-42-10-68-43-68-90v-74c0-56 38-94 97-94Z"/>
+  <path d="m153 195 58 51-58 51m98 0h68" stroke="#151a38" stroke-width="37" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path fill="url(#star)" d="M381 64c3-11 17-11 20 0 12 46 16 50 59 63 11 3 11 16 0 19-43 13-47 17-59 63-3 11-17 11-20 0-12-46-16-50-59-63-11-3-11-16 0-19 43-13 47-17 59-63Z"/>
+</svg>

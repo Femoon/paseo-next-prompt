@@ -1,6 +1,7 @@
 {
   "id": "paseo-next-prompt",
   "name": "Next Prompt",
+  "icon": "assets/icon.png",
   "description": "Preview up to three follow-up prompts in the Paseo composer and choose one to edit before sending.",
   "media": [
     "assets/screenshot.png"

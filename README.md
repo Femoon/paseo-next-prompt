@@ -1,3 +1,5 @@
+<img src="assets/icon.png" alt="" width="80" height="80" align="right">
+
 # Next Prompt for Paseo
 
 [简体中文说明](OVERVIEW.zh-CN.md) · [Configuration and data access](OVERVIEW.md)
