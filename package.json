@@ -1,17 +1,14 @@
 {
-  "name": "@oianthony/paseo-next-prompt",
+  "name": "@femoon/paseo-next-prompt",
   "version": "0.1.0",
-  "description": "Predict likely follow-up prompts after each completed agent turn and preview them inline in the composer.",
+  "description": "Preview up to three follow-up prompts in the Paseo composer and choose one to edit before sending.",
   "author": "OiAnthony",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OiAnthony/paseo-next-prompt.git"
+    "url": "git+https://github.com/Femoon/paseo-next-prompt.git"
   },
-  "homepage": "https://github.com/OiAnthony/paseo-next-prompt#readme",
-  "bugs": {
-    "url": "https://github.com/OiAnthony/paseo-next-prompt/issues"
-  },
+  "homepage": "https://github.com/Femoon/paseo-next-prompt#readme",
   "keywords": [
     "paseo",
     "paseo-plugin",
@@ -53,5 +50,8 @@
   "dependencies": {
     "gpt-tokenizer": "^4.1.2",
     "smol-toml": "^1.9.1"
-  }
+  },
+  "contributors": [
+    "Femoon"
+  ]
 }

@@ -1,11 +1,11 @@
 {
-  "name": "@oianthony/paseo-next-prompt",
+  "name": "@femoon/paseo-next-prompt",
   "version": "0.1.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
-      "name": "@oianthony/paseo-next-prompt",
+      "name": "@femoon/paseo-next-prompt",
       "version": "0.1.0",
       "license": "MIT",
       "dependencies": {

@@ -1,1 +1,13 @@
 node_modules/
+*.tgz
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# Local workspace files
+.playwright-cli/
+/AGENTS.md
+/CLAUDE.md
+/docs/HANDOFF.md
