@@ -1,6 +1,7 @@
 import { encode, decode } from "gpt-tokenizer/encoding/o200k_base";
-import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
+import type { PluginHookContext } from "@getpaseo/plugin/server";
 
+type PaseoAgentTimelineHandle = ReturnType<PluginHookContext["paseo"]["agents"]["ref"]>["timeline"];
 type Page = Awaited<ReturnType<PaseoAgentTimelineHandle["refetch"]>>;
 type Entry = Page["entries"][number];
 type Part = { role: "user" | "assistant" | "tool"; text: string };
@@ -69,32 +70,58 @@ function parts(entries: Entry[]) {
   return history;
 }
 
-export function shake(history: Part[]) {
-  const remaining = { user: 4000, assistant: 6000, tool: 2000 };
+type ContextMode = "original" | "direct";
+
+export function shake(history: Part[], mode: ContextMode = "original") {
+  const compact = mode === "direct";
+  const remaining = compact
+    ? { user: 320, assistant: 480, tool: 96 }
+    : { user: 4000, assistant: 6000, tool: 2000 };
   const selected: Part[] = [];
   const first = history.findIndex(part => part.role === "user");
   if (first < 0 || history.at(-1)?.role !== "assistant") return null;
   for (let i = history.length - 1; i >= first; i--) {
     const { role, text } = history[i];
-    const budget = i === first ? 2000 : remaining[role];
+    // For a single-turn conversation, the initial request also gets the unused recent-user budget.
+    const initial = compact ? 128 + remaining.user : 2000;
+    const budget = i === first ? initial : remaining[role];
     if (budget < 32) continue;
     const part = { role, text: excerpt(text, budget - 16) };
-    const size = encode(JSON.stringify(part)).length + 1;
-    if (size > budget) part.text = excerpt(part.text, Math.floor((budget - 16) * budget / size));
-    if (i !== first) remaining[role] -= encode(JSON.stringify(part)).length + 1;
+    let size = encode(JSON.stringify(part)).length + 1;
+    if (size > budget) {
+      part.text = excerpt(part.text, Math.floor((budget - 16) * budget / size));
+      size = encode(JSON.stringify(part)).length + 1;
+    }
+    if (i !== first) remaining[role] -= size;
     selected.push(part);
   }
   const prompt = JSON.stringify(selected.reverse());
-  if (encode(prompt).length > 15500) return null;
+  if (encode(prompt).length > (compact ? 1024 : 15500)) return null;
   return prompt;
 }
 
-export async function readContext(timeline: PaseoAgentTimelineHandle, turnId: string, signal: AbortSignal) {
+export async function readContext(
+  timeline: PaseoAgentTimelineHandle, turnId: string, signal: AbortSignal, mode: ContextMode = "original",
+) {
+  if (signal.aborted) return null;
   let page = await timeline.refetch({ direction: "tail", limit: 120, wholeTurns: true });
   const latest = page.entries.filter(entry => entry.turnId === turnId);
   const request = latest.find(entry => entry.item.type === "user_message")?.item;
-  if (page.entries.at(-1)?.turnId !== turnId || request?.type !== "user_message" || isAutomatedPrompt(request)) {
+  if (signal.aborted || page.entries.at(-1)?.turnId !== turnId || request?.type !== "user_message" || isAutomatedPrompt(request)) {
     return null;
+  }
+  if (mode === "direct") {
+    const history = parts(page.entries);
+    if (page.hasOlder && page.startCursor) {
+      // A forward page without a cursor starts at the beginning. Do not walk every intermediate page.
+      const head = await timeline.refetch({ direction: "after", limit: 16 });
+      if (signal.aborted || head.reset || head.epoch !== page.epoch || head.window.maxSeq !== page.window.maxSeq) return null;
+      const start = page.startCursor.seq;
+      const goal = parts(head.entries.filter(entry => entry.seqEnd < start)).find(part => part.role === "user");
+      if (goal) history.unshift(goal);
+    }
+    const prompt = shake(history, mode);
+    return prompt ? { prompt, request: request.text.trim() } : null;
   }
   const pages: Entry[][] = [page.entries];
   while (page.hasOlder && page.startCursor) {

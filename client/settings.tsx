@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
-  defineTranslations, usePaseo, useSettings, useTranslation, type PluginSurfaceProps,
+  defineTranslations, usePaseo, useRpc, useSettings, useTranslation, type PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
 import {
   FlatList, Icon, Modal, ProviderIcon, SettingsAction, SettingsCard, SettingsRow,
@@ -9,10 +10,11 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { feedback } from "./messages";
 import { mountEffect } from "./feedback";
-import { captions, effects, maxCandidates, preferences, type Preferences } from "../shared/settings";
+import {
+  captions, directProviders, effects, gatewayStatus, maxCandidates, preferences, supportsDirect, type Preferences,
+} from "../shared/settings";
 
-import type { PaseoProviderSnapshotResult } from "@getpaseo/client";
-
+type PaseoProviderSnapshotResult = Awaited<ReturnType<ReturnType<typeof usePaseo>["providers"]["snapshot"]>>;
 type Entry = PaseoProviderSnapshotResult["entries"][number];
 const messages = defineTranslations({
   resources: {
@@ -20,6 +22,12 @@ const messages = defineTranslations({
       candidateCount: "Maximum suggestions",
       enabled: "Predict next prompt", hint: "Send recent dialogue, the initial request and selected tool results to the prediction provider.",
       title: "Agent and model", follow: "Follow current agent", auto: "Automatic", effort: "Reasoning effort",
+      connection: "Connection", direct: "Use existing API", original: "Original",
+      directHint: "Codex and Claude use the host's API settings. Other agents keep their usual connection.",
+      originalHint: "Use the original CLI or Paseo background agent.",
+      missing: "No compatible API configuration on this host. Check the host settings or choose Original.",
+      changed: "Gateway changed. Predictions paused.", confirm: "Use this gateway",
+      checkFailed: "Could not check the host connection.",
       older: "Older models", more: "All models",
       search: "Search agents and models…", empty: "No matching models", loading: "Loading models…",
       unavailable: "Model catalog unavailable", retry: "Retry", reset: "Reset", current: "Current model",
@@ -28,12 +36,37 @@ const messages = defineTranslations({
       candidateCount: "候选数量上限",
       enabled: "预测下一条提示词", hint: "每轮结束后，将原始需求、近期对话和部分工具结果发送给预测模型。",
       title: "Agent 和模型", follow: "跟随当前 Agent", auto: "自动", effort: "思考等级",
+      connection: "调用方式", direct: "自动直连", original: "原始方式",
+      directHint: "Codex 和 Claude 复用主机上的 API 配置，其他 Agent 沿用原始方式。",
+      originalHint: "使用原有命令行工具或 Paseo 后台 Agent。",
+      missing: "主机上未找到兼容的 API 配置，请检查配置或选择原始方式。",
+      changed: "网关已变更，预测已暂停。", confirm: "使用此网关",
+      checkFailed: "无法检查主机上的连接配置。",
       older: "旧版模型", more: "全部模型",
       search: "搜索 Agent 和模型…", empty: "没有匹配的模型", loading: "正在加载模型…",
       unavailable: "模型列表不可用", retry: "重试", reset: "重置", current: "当前模型",
     },
   },
 });
+
+function useGateways(hostId: string, values?: Preferences) {
+  const inspect = useRpc(gatewayStatus);
+  const provider = values?.provider;
+  const active = values?.enabled && values.connection === "auto" && (!provider || supportsDirect(provider));
+  const query = useQuery({
+    queryKey: ["prediction.gateway", hostId, provider],
+    enabled: !!active,
+    queryFn: () => Promise.all((provider && supportsDirect(provider) ? [provider] : directProviders)
+      .map(async id => ({ provider: id, ...await inspect({ provider: id }) }))),
+    refetchInterval: 10000, retry: false,
+  });
+  const confirm = useMutation({ mutationFn: inspect, onSuccess: () => query.refetch() });
+  return {
+    gateways: active ? query.data : undefined,
+    failed: active && (query.isError || confirm.isError),
+    confirm,
+  };
+}
 
 function useCatalog() {
   const paseo = usePaseo();
@@ -81,6 +114,7 @@ export function Settings({ theme, layout, host }: PluginSurfaceProps) {
   const { t: translate } = useTranslation(feedback);
   const { colors } = theme;
   const settings = useSettings(preferences);
+  const { gateways, failed: checkFailed, confirm } = useGateways(host.id, settings.status === "ready" ? settings.values : undefined);
   const { entries, failed, retry } = useCatalog();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -138,6 +172,10 @@ export function Settings({ theme, layout, host }: PluginSurfaceProps) {
   const muted = colors.foregroundMuted;
   const label = { color: colors.foreground, fontSize: 14 };
   const unavailable = failed || catalog.get(active) === null || !active;
+  const gateway = gateways?.find(entry => entry.provider === provider);
+  const connectionHint = values.connection === "original" ? t("originalHint")
+    : gateway?.status === "ready" ? (provider === "codex" ? "Responses API" : "Messages API") + " · " + gateway.origin
+    : t("directHint");
   return (
     <SettingsSection title="Next Prompt">
       <SettingsCard>
@@ -167,6 +205,15 @@ export function Settings({ theme, layout, host }: PluginSurfaceProps) {
             <Icon name="ChevronDown" size={15} color={muted} />
           </Pressable>
         </SettingsRow>
+        {(!provider || supportsDirect(provider)) && <SettingsSelect<Preferences["connection"]>
+          label={t("connection")} value={values.connection} disabled={saving}
+          options={[{ label: t("direct"), value: "auto" }, { label: t("original"), value: "original" }]}
+          hint={connectionHint} error={checkFailed ? t("checkFailed") : gateway?.status === "unavailable" ? t("missing") : null}
+          onValueChange={connection => void update({ connection })} />}
+        {gateways?.map(entry => entry.status === "changed" && <SettingsAction key={entry.provider}
+          label={(names[entry.provider] || entry.provider) + " · " + entry.origin}
+          error={t("changed")} actionLabel={t("confirm")} disabled={saving || confirm.isPending}
+          onPress={() => confirm.mutate({ provider: entry.provider, confirmOrigin: entry.origin })} />)}
         <SettingsSelect label={t("effort")} value={values.effort} disabled={saving || (!!model && !selected)}
           options={[model ? { label: t("auto"), value: "" } : follow, ...efforts.map(item => ({ label: item.label, value: item.id }))]}
           onValueChange={effort => void update({ effort })} />

@@ -13,8 +13,26 @@ import { mountGhost } from "./ghost";
 
 const messages = defineTranslations({
   resources: {
-    en: { hint: "Tab or Right Arrow accepts, then cycles. Up and Down switch choices. Escape exits and keeps the draft.", all: "All", draft: "Add to draft", dismiss: "Dismiss" },
-    "zh-CN": { hint: "Tab 或右方向键采纳，再按切换。上下方向键切换已采纳的候选。Esc 退出并保留草稿。", all: "全部", draft: "点击采纳", dismiss: "忽略" },
+    en: {
+      hint: "Tab or Right Arrow accepts, then cycles. Up and Down switch choices. Escape exits and keeps the draft.",
+      all: "All", draft: "Add to draft", dismiss: "Dismiss", settings: "Prediction settings",
+      invalidModel: "Check the prediction model and reasoning effort.",
+      missingConnection: "No compatible API configuration. Check the host settings or choose Original.",
+      gatewayChanged: "The gateway changed. Review the new destination before sending more predictions.",
+      authFailed: "The gateway rejected authorization. Check the host API credentials.",
+      rateLimited: "The gateway is rate limiting predictions. Try again later.",
+      directFailed: "Direct prediction failed. Check the gateway, model and reasoning effort.",
+    },
+    "zh-CN": {
+      hint: "Tab 或右方向键采纳，再按切换。上下方向键切换已采纳的候选。Esc 退出并保留草稿。",
+      all: "全部", draft: "点击采纳", dismiss: "忽略", settings: "预测设置",
+      invalidModel: "请检查预测模型和思考等级。",
+      missingConnection: "未找到兼容的 API 配置，请检查主机配置或选择原始方式。",
+      gatewayChanged: "网关已变更，请在预测设置中确认新地址后继续。",
+      authFailed: "网关拒绝了请求，请检查主机上的 API 凭据。",
+      rateLimited: "网关已限流，请稍后再试。",
+      directFailed: "直连预测失败，请检查网关、模型和思考等级。",
+    },
   },
 });
 
@@ -159,10 +177,10 @@ function Suggestion({ values, agentId, theme, client, idle, layout, draft }: Sug
       backgroundColor: theme.colors.surface1, marginVertical: 8 }}>
       <Pressable accessibilityRole="button" onPress={() => accept()} style={{ flex: 1, padding: 12 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: 12, opacity: 0.65 }}>
-          {event.type === "suggest" ? (layout.platform === "web" ? t("draft") : "Space") : "Prediction settings"}
+          {event.type === "suggest" ? (layout.platform === "web" ? t("draft") : "Space") : t("settings")}
         </Text>
         <Text style={{ color: theme.colors.foreground, marginTop: 4 }}>
-          {event.type === "suggest" ? text : event.reason}
+          {event.type === "suggest" ? text : t(event.reason)}
         </Text>
       </Pressable>
       {controls}

@@ -1,5 +1,9 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { interaction, predictions, preferences, type PredictionEvent, type Preferences } from "./shared/settings";
+import {
+  gatewayStatus, interaction, predictions, preferences, supportsDirect, type PredictionEvent, type Preferences,
+} from "./shared/settings";
+import { createConnections, PredictionError } from "./server/connections";
+import { predictDirect } from "./server/direct";
 import { predict } from "./server/predict";
 import { candidates, predictionInstructions, readContext } from "./server/turn";
 
@@ -28,12 +32,15 @@ function invalidate(watch: Watch) {
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(preferences);
+  const connections = createConnections();
+  server.handle(gatewayStatus, connections.status);
   const watches = new Map<string, Watch>();
   let active = 0;
   const unsubscribe = settings.subscribe(state => {
     watches.forEach(watch => {
       const previous = watch.config;
       if (previous && state.status === "ready" && state.values.enabled &&
+          previous.connection === state.values.connection &&
           previous.provider === state.values.provider && previous.model === state.values.model &&
           previous.candidateCount === state.values.candidateCount && previous.effort === state.values.effort) return;
       invalidate(watch);
@@ -111,15 +118,20 @@ export default function contribute(server: PluginServerContext) {
       const model = config.values.model || (sameProvider && runtime?.model);
       const followModel = sameProvider && model === runtime?.model;
       const effort = config.values.effort || (followModel && runtime?.thinkingOptionId) || undefined;
-      const catalog = await paseo.providers.listModels(provider, { cwd: agent.cwd });
-      if (signal.aborted) return;
-      const selected = catalog.models?.find(item => item.id === model && item.isSelectable !== false);
-      if (!model || !selected || (effort && !selected.thinkingOptions?.some(item => item.id === effort))) {
-        watch.task = undefined;
-        publish(watch, { type: "error", reason: "Check the prediction model and reasoning effort." });
-        return;
+      if (!model) throw new PredictionError("invalidModel");
+      const direct = config.values.connection === "auto" && supportsDirect(provider) ? provider : undefined;
+      // The picker/runtime already supplies the model ID. Direct requests need no CLI catalog probe.
+      if (!direct) {
+        const catalog = await paseo.providers.listModels(provider, { cwd: agent.cwd });
+        if (signal.aborted) return;
+        const selected = catalog.models?.find(item => item.id === model && item.isSelectable !== false);
+        if (!selected || (effort && !selected.thinkingOptions?.some(item => item.id === effort))) {
+          throw new PredictionError("invalidModel");
+        }
       }
-      const context = await readContext(source.timeline, turnId, signal);
+      const contextStart = Date.now();
+      const route = direct ? "direct" : "original";
+      const context = await readContext(source.timeline, turnId, signal, route);
       if (!context || signal.aborted) return;
       const { prompt, request } = context;
       if (watch.submitted?.turnId === turnId) {
@@ -128,12 +140,19 @@ export default function contribute(server: PluginServerContext) {
         console.info("prediction.sent", { result });
         watch.submitted = undefined;
       }
-      console.info("prediction.request", { provider, model, effort, route: "shake" });
+      const contextMs = Date.now() - contextStart;
+      const connection = direct ? await connections.resolve(direct) : undefined;
+      if (signal.aborted) return;
+      console.info("prediction.request", {
+        provider, model, effort, route, contextMs, prepareMs: Date.now() - started,
+      });
       publish(watch, { type: "pending" });
       const { candidateCount } = config.values;
       const instructions = predictionInstructions(candidateCount);
       let raw: string;
-      if (provider === "codex" || provider === "omp") {
+      if (connection) {
+        raw = await predictDirect(connection, { model, effort, instructions, prompt, candidateCount }, signal);
+      } else if (provider === "codex" || provider === "omp") {
         raw = await predict({ provider, model, effort, instructions }, prompt, signal);
       } else {
         const helper = await paseo.agents.create({
@@ -164,8 +183,11 @@ export default function contribute(server: PluginServerContext) {
       watch.task = undefined;
       watch.offered = { choices, shown: false };
       publish(watch, { type: "suggest", turnId, choices });
-    } catch {
-      if (!signal.aborted) console.warn("prediction.failed");
+    } catch (error) {
+      if (!signal.aborted && error instanceof PredictionError) {
+        watch.task = undefined;
+        publish(watch, { type: "error", reason: error.reason });
+      } else if (!signal.aborted) console.warn("prediction.failed");
     } finally {
       active--;
       clearTimeout(timeout);
