@@ -24,10 +24,14 @@ const schema = z.object({
 });
 export type Preferences = z.output<typeof schema>;
 
+const action = z.enum(["received", "shown", "accepted", "dismissed", "cycled", "blocked_draft", "blocked_busy", "blocked_offline"]);
+export type InteractionAction = z.infer<typeof action>;
+const subscriptionId = z.string().uuid().optional();
+
 export const interaction = defineRpc({
   name: "prediction.interaction",
   input: z.object({
-    agentId: z.string(), turnId: z.string(), action: z.enum(["shown", "accepted", "dismissed", "cycled"]),
+    agentId: z.string(), turnId: z.string(), action, subscriptionId,
     index: z.number().int().min(0).max(maxCandidates - 1),
   }),
   output: z.boolean(),
@@ -59,7 +63,7 @@ export type PredictionProblem = z.infer<typeof problem>;
 const event = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pending") }),
   z.object({ type: z.literal("clear") }),
-  z.object({ type: z.literal("suggest"), choices: z.array(z.string()).min(1).max(maxCandidates), turnId: z.string() }),
+  z.object({ type: z.literal("suggest"), subscriptionId, choices: z.array(z.string()).min(1).max(maxCandidates), turnId: z.string() }),
   z.object({ type: z.literal("error"), reason: problem }),
 ]);
 export type PredictionEvent = z.output<typeof event>;

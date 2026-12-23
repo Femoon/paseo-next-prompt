@@ -1,10 +1,17 @@
+import { logPrediction } from "./log";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
+// CLI events are untyped. Only numeric counters may reach diagnostics.
+function tokens(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 export interface Selection {
+  requestId: string;
   provider: "codex" | "omp";
   model: string;
   effort?: string;
@@ -24,7 +31,7 @@ export async function predict(selection: Selection, prompt: string, signal: Abor
   }
 }
 
-function runOmp({ model, effort, instructions }: Selection, prompt: string, cwd: string, signal: AbortSignal) {
+function runOmp({ requestId, model, effort, instructions }: Selection, prompt: string, cwd: string, signal: AbortSignal) {
   return new Promise<string>((resolve, reject) => {
     const child = spawn("omp", [
       "--print", "--mode", "json", "--max-time", "15", "--no-session", "--no-tools", "--no-title", "--no-context-files",
@@ -32,24 +39,33 @@ function runOmp({ model, effort, instructions }: Selection, prompt: string, cwd:
       "--system-prompt", instructions, "--model", model,
       ...(effort ? ["--thinking", effort] : []),
     ], { cwd, signal, stdio: ["pipe", "pipe", "ignore"] });
-    let text = "";
+    let text: string | undefined;
     child.on("error", reject);
     child.stdin.on("error", reject);
     const lines = createInterface({ input: child.stdout });
     lines.on("line", line => {
       try {
         const event = JSON.parse(line);
+        if (signal.aborted) return;
+        if (event.type === "tool_execution_start" || event.type === "tool_execution_end") throw new Error();
         if (event.type !== "turn_end") return;
         const { usage, content, model: actualModel, provider } = event.message;
-        if (event.toolResults.length || (model !== actualModel && model !== provider + "/" + actualModel)) {
+        if (text !== undefined || event.message.stopReason !== "stop" || event.toolResults.length ||
+            (model !== actualModel && model !== provider + "/" + actualModel)) {
           throw new Error("Unexpected OMP turn");
         }
-        const { input, cacheRead, cacheWrite, output } = usage;
-        console.info("prediction.usage", {
-          inputTokens: input + cacheRead + cacheWrite, cachedInputTokens: cacheRead,
-          cacheWriteInputTokens: cacheWrite, outputTokens: output,
+        const input = tokens(usage?.input);
+        const cacheRead = tokens(usage?.cacheRead);
+        const cacheWrite = tokens(usage?.cacheWrite);
+        logPrediction("usage", {
+          requestId, provider: "omp",
+          inputTokens: input === undefined ? undefined : input + (cacheRead ?? 0) + (cacheWrite ?? 0),
+          cachedInputTokens: cacheRead,
+          cacheWriteInputTokens: cacheWrite, outputTokens: tokens(usage?.output),
         });
+        text = "";
         for (const block of content) {
+          if (block.type !== "text" && block.type !== "thinking") throw new Error();
           if (block.type === "text") text += block.text;
         }
       } catch {
@@ -57,12 +73,12 @@ function runOmp({ model, effort, instructions }: Selection, prompt: string, cwd:
         reject(new Error("Invalid OMP response"));
       }
     });
-    child.on("close", code => code === 0 ? resolve(text) : reject(new Error("omp failed")));
+    child.on("close", code => code === 0 && text !== undefined ? resolve(text) : reject(new Error("omp failed")));
     child.stdin.end(prompt);
   });
 }
 
-async function runCodex({ model, effort, instructions }: Selection, prompt: string, cwd: string, signal: AbortSignal) {
+async function runCodex({ requestId, model, effort, instructions }: Selection, prompt: string, cwd: string, signal: AbortSignal) {
   const child = spawn("codex", ["app-server"], { cwd, signal, stdio: ["pipe", "pipe", "ignore"] });
   const lines = createInterface({ input: child.stdout });
   child.on("error", () => lines.close());
@@ -77,6 +93,7 @@ async function runCodex({ model, effort, instructions }: Selection, prompt: stri
       capabilities: { experimentalApi: true },
     });
     for await (const line of lines) {
+      if (signal.aborted) return "";
       const { id, method, params, result, error } = JSON.parse(line);
       if (error || (method && id != null)) throw new Error("Codex request refused");
       if (id === 1) {
@@ -102,15 +119,17 @@ async function runCodex({ model, effort, instructions }: Selection, prompt: stri
           threadId: result.thread.id, environments: [], effort,
           input: [{ type: "text", text: prompt }],
         });
-      } else if (method === "item/started") {
+      } else if (method === "item/started" || method === "item/completed") {
         if (!["userMessage", "agentMessage", "reasoning"].includes(params.item.type)) {
           throw new Error("Unexpected action");
         }
-      } else if (method === "item/completed" && params.item.type === "agentMessage") {
-        answer = params.item.text;
+        if (method === "item/completed" && params.item.type === "agentMessage") answer = params.item.text;
       } else if (method === "thread/tokenUsage/updated") {
         const { inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens } = params.tokenUsage.last;
-        console.info("prediction.usage", { inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens });
+        logPrediction("usage", {
+          requestId, provider: "codex", inputTokens: tokens(inputTokens), cachedInputTokens: tokens(cachedInputTokens),
+          cacheWriteInputTokens: tokens(cacheWriteInputTokens), outputTokens: tokens(outputTokens),
+        });
       } else if (method === "turn/completed") {
         if (params.turn.status !== "completed") throw new Error("Codex turn failed");
         return answer;

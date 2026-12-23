@@ -17,6 +17,16 @@ div { position:absolute; inset:0; border-radius:inherit }
   animation:spin 4s linear infinite;
 }
 .pulse { background:linear-gradient(110deg,#6cf0e0,#9891ff,#e792ff); animation:pulse 2.6s ease-in-out infinite }
+.hint {
+  padding:2px; overflow:hidden; filter:drop-shadow(0 0 5px rgba(158,150,255,.75));
+  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  mask-composite:exclude; animation:breathe 2.4s ease-in-out infinite;
+}
+.hint::before {
+  content:""; position:absolute; width:150%; aspect-ratio:1; top:50%; left:50%;
+  background:conic-gradient(#48ccff,#797aff,#c772ff,#ff6caa,#ffad68,#ff709e,#ab77ff,#48ccff);
+  animation:spin 3s linear infinite;
+}
 .comet::before,.orbit::before,.orbit::after {
   content:""; position:absolute; top:0; left:0; width:8px; height:3px;
   border-radius:8px; offset-path:inset(1px round var(--radius));
@@ -39,11 +49,12 @@ rect { width:calc(100% - 2px); height:calc(100% - 2px); fill:none; stroke:var(--
 @keyframes spin { from { transform:translate(-50%,-50%) } to { transform:translate(-50%,-50%) rotate(360deg) } }
 @keyframes rotate { to { transform:rotate(360deg) } }
 @keyframes pulse { 0%,100% { opacity:.16 } 50% { opacity:1 } }
+@keyframes breathe { 0%,100% { opacity:.72 } 50% { opacity:1 } }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important }
-  .spectrum::before { transform:translate(-50%,-50%) } rect { stroke-dashoffset:var(--start) } }
+  .spectrum::before,.hint::before { transform:translate(-50%,-50%) } rect { stroke-dashoffset:var(--start) } }
 `;
 
-/** @param {unknown} target @param {Effect} effect @param {string} status */
+/** @param {unknown} target @param {Effect | "hint"} effect @param {string} status */
 export function mountEffect(target, effect, status) {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement) || effect === "none") return;
   const layer = document.createElement("div");
@@ -76,17 +87,25 @@ export function mountEffect(target, effect, status) {
   return () => layer.remove();
 }
 
-/** @param {unknown} anchor @param {Effect} effect @param {string} caption */
-export function showPending(anchor, effect, caption) {
+/** @param {unknown} anchor */
+function composerSurface(anchor) {
   const editor = findComposer(anchor);
   if (!editor) return;
   const { box, frame } = editor;
-  const previous = box.placeholder;
-  if (caption && effect !== "toolbar") box.placeholder = caption;
   const boundary = box.closest('[data-testid="message-input-root"]');
   let parent = frame;
   while (boundary && parent !== boundary && parent.parentElement &&
       !parseFloat(getComputedStyle(parent).borderTopLeftRadius)) parent = parent.parentElement;
+  return { box, parent };
+}
+
+/** @param {unknown} anchor @param {Effect} effect @param {string} caption */
+export function showPending(anchor, effect, caption) {
+  const target = composerSurface(anchor);
+  if (!target) return;
+  const { box, parent } = target;
+  const previous = box.placeholder;
+  if (caption && effect !== "toolbar") box.placeholder = caption;
   const removeEffect = mountEffect(effect === "toolbar" ? anchor : parent, effect, caption);
   function remove() {
     removeEffect?.();
@@ -96,5 +115,27 @@ export function showPending(anchor, effect, caption) {
   }
   box.addEventListener("input", remove);
   box.addEventListener("compositionstart", remove);
+  return remove;
+}
+
+/** Highlights the composer while a prediction is ready and still unaccepted. @param {unknown} anchor */
+export function showSuggestion(anchor) {
+  const target = composerSurface(anchor);
+  if (!target) return;
+  const { box, parent } = target;
+  const removeEffect = mountEffect(parent, "hint", "");
+  function remove() {
+    removeEffect?.();
+    box.removeEventListener("input", remove);
+    box.removeEventListener("compositionstart", remove);
+    box.removeEventListener("keydown", keys, true);
+  }
+  /** @param {KeyboardEvent} event */
+  function keys(event) {
+    if (["Tab", "Enter", "Escape", "ArrowRight"].includes(event.key)) remove();
+  }
+  box.addEventListener("input", remove);
+  box.addEventListener("compositionstart", remove);
+  box.addEventListener("keydown", keys, true);
   return remove;
 }

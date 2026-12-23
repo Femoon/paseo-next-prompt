@@ -1,30 +1,48 @@
 // Web-only adapter. The public Composer API has no inline decoration slot.
 const selector = "textarea[data-composer-input]";
 
-/** @param {unknown} anchor */
-function composerRail(anchor) {
+/** @param {Element} root @returns {HTMLTextAreaElement[]} */
+function visibleComposers(root) {
+  const inputs = [];
+  for (const node of root.querySelectorAll(selector)) {
+    if (node instanceof HTMLTextAreaElement && node.getClientRects().length > 0) inputs.push(node);
+  }
+  return inputs;
+}
+
+/**
+ * The composer and chat footer share a column. Walk up from the footer anchor to the
+ * closest column holding one visible composer; split panes keep one composer per column.
+ * This does not depend on the optional outline rail marker or older pane test IDs.
+ * @param {unknown} anchor
+ */
+function composerColumn(anchor) {
   if (typeof HTMLElement === "undefined" || !(anchor instanceof HTMLElement)) return;
-  return anchor.closest("[data-chat-rail-active]") ??
-    anchor.closest('[data-testid="workspace-pane-main"]');
+  for (let node = anchor.parentElement; node; node = node.parentElement) {
+    if (node === document.body || node === document.documentElement) return;
+    const inputs = visibleComposers(node);
+    if (inputs.length === 1) return { rail: node, box: inputs[0] };
+    if (inputs.length > 1) return;
+  }
 }
 
 /**
  * @param {unknown} anchor
  */
 export function findComposer(anchor) {
-  const rail = composerRail(anchor);
-  if (!rail || rail.querySelectorAll(selector).length !== 1) return;
-  const box = rail.querySelector(selector);
-  if (!(box instanceof HTMLTextAreaElement) || box.value || box.disabled || box.readOnly) return;
+  const found = composerColumn(anchor);
+  if (!found) return;
+  const { rail, box } = found;
+  if (box.value || box.disabled || box.readOnly) return;
   const frame = box.offsetParent;
-  if (!(frame instanceof HTMLElement) || !rail.contains(frame)) return;
+  if (!(frame instanceof HTMLElement) || frame === document.body || frame === document.documentElement) return;
   return { rail, box, frame };
 }
 
 /**
  * @param {unknown} anchor
  * @param {string[]} choices
- * @param {{accept: (rank: number, expected: string) => boolean, dismiss: (rank: number) => void, cycle: (rank: number) => void,
+ * @param {{accept: (rank: number, expected: string) => boolean, dismiss: (rank: number) => void, shown: () => void, cycle: (rank: number) => void,
  * index: number, colors: {foreground: string, foregroundMuted: string, surface2: string}, all: string, hint: string}} actions
  */
 export function mountGhost(anchor, choices, actions) {
@@ -71,6 +89,7 @@ function decorate(anchor, rail, box, frame, choices, actions) {
   let accepted = "";
   /** @type {number | undefined} */
   let pending;
+  let shown = false;
   let blurred = false;
   let composing = false;
   const controller = new AbortController();
@@ -113,6 +132,12 @@ function decorate(anchor, rail, box, frame, choices, actions) {
     if (pending !== undefined) choose(pending);
     else status.textContent = choices.join(" · ") + ". " + actions.hint;
   }
+  function reportShown() {
+    if (shown || document.hidden || !row.isConnected || !current() || !row.getClientRects().length) return;
+    shown = true;
+    actions.shown();
+  }
+  document.addEventListener("visibilitychange", reportShown, { signal: controller.signal });
   function position() {
     if (!row.isConnected) return;
     if (!current()) return dismiss();
@@ -124,6 +149,7 @@ function decorate(anchor, rail, box, frame, choices, actions) {
     queue.layout();
     box.style.minHeight = Math.max(parseFloat(original.minHeight) || 0,
       row.offsetHeight + top + parseFloat(style.paddingBottom)) + "px";
+    reportShown();
   }
   function remove() {
     if (controller.signal.aborted) return;

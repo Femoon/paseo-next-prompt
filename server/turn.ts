@@ -149,16 +149,29 @@ function candidate(raw: string) {
 
 export function candidates(raw: string, candidateCount: number) {
   const choices = [];
+  let filtered = 0;
+  let duplicates = 0;
+  let declined = false;
   const seen = new Set<string>();
   for (const line of raw.split(/\r?\n/)) {
-    if (!choices.length && line.trim() === "NO_PREDICTION") break;
+    if (!line.trim()) continue;
+    if (!choices.length && line.trim() === "NO_PREDICTION") {
+      declined = true;
+      break;
+    }
     const text = candidate(line.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, "").replace(/^["“](.*)["”]$/, "$1"));
-    if (!text) continue;
-    const key = text.toLowerCase().replace(/[\s\p{P}]/gu, "");
-    if (!key || seen.has(key)) continue;
+    const key = text?.toLowerCase().replace(/[\s\p{P}]/gu, "");
+    if (!text || !key) {
+      filtered++;
+      continue;
+    }
+    if (seen.has(key)) {
+      duplicates++;
+      continue;
+    }
     seen.add(key);
     choices.push(text);
     if (choices.length === candidateCount) break;
   }
-  return choices;
+  return { choices, filtered, duplicates, declined };
 }

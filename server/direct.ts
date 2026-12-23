@@ -1,7 +1,9 @@
+import { logPrediction, type FailureDetail } from "./log";
 import { z } from "zod";
 import { PredictionError, type Connection } from "./connections";
 
 interface PredictionRequest {
+  requestId: string;
   model: string;
   effort?: string;
   instructions: string;
@@ -12,8 +14,12 @@ interface PredictionRequest {
 function requestBody(provider: Connection["provider"], request: PredictionRequest) {
   const { model, effort, instructions, prompt, candidateCount } = request;
   const text = "Conversation JSON:\n" + prompt + "\nPredict now.";
-  // The output limit includes hidden reasoning tokens even when using the model's default effort.
-  const limit = 256 * candidateCount + (effort === "off" || effort === "none" ? 0 : 768);
+  // The output limit includes hidden reasoning tokens. Keep the allowance tight for low effort
+  // so a verbose model cannot spend hundreds of tokens before writing a short suggestion.
+  const reasoning = effort === "off" || effort === "none" ? 0
+    : effort === "medium" ? 512
+    : effort && effort !== "minimal" && effort !== "low" ? 768 : 256;
+  const limit = 256 * candidateCount + reasoning;
   if (provider === "codex") {
     return {
       model, instructions, store: false, stream: true, max_output_tokens: limit,
@@ -66,15 +72,45 @@ const messages = z.object({
   usage,
 });
 
+function fail(detail: FailureDetail): never {
+  throw new PredictionError("directFailed", detail);
+}
+
+// A later summary cannot make an earlier refusal, tool or incomplete item usable.
+function checkItem(item: unknown, done: boolean) {
+  if (!item || typeof item !== "object" || !("type" in item)) fail("invalid_response");
+  if (item.type !== "message" && item.type !== "reasoning") fail("tool");
+  if ("status" in item && item.status !== "completed" && (done || item.status !== "in_progress")) fail("incomplete");
+  if (item.type === "message" && "content" in item && Array.isArray(item.content)) {
+    for (const part of item.content) {
+      if (part?.type === "refusal") fail("refusal");
+      if (part?.type !== "output_text") fail("invalid_response");
+    }
+  }
+}
+
 function extract(provider: Connection["provider"], payload: unknown) {
   if (provider === "claude") {
+    if (payload && typeof payload === "object" && "stop_reason" in payload) {
+      if (payload.stop_reason === "refusal") fail("refusal");
+      if (payload.stop_reason === "tool_use") fail("tool");
+      if (payload.stop_reason === "max_tokens" || payload.stop_reason === "pause_turn") fail("incomplete");
+    }
     const result = messages.safeParse(payload);
-    if (!result.success) return;
+    if (!result.success) fail("invalid_response");
     const { content, usage } = result.data;
     return { text: content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n"), usage };
   }
+  if (payload && typeof payload === "object") {
+    if ("error" in payload && payload.error) fail("gateway_error");
+    if ("status" in payload && payload.status === "failed") fail("gateway_error");
+    if ("status" in payload && payload.status !== "completed") fail("incomplete");
+    if ("output" in payload && Array.isArray(payload.output)) {
+      for (const item of payload.output) checkItem(item, true);
+    }
+  }
   const result = responses.safeParse(payload);
-  if (!result.success) return;
+  if (!result.success) fail("invalid_response");
   const { output, output_text, usage } = result.data;
   const text = output?.length ? output.flatMap(item => item.type === "message"
     ? item.content.map(block => block.text) : []).join("\n") : output_text;
@@ -84,7 +120,7 @@ function extract(provider: Connection["provider"], payload: unknown) {
 // Some Codex gateways require streaming. Only the terminal event may produce a draft.
 // A transport disconnect must never turn a partial delta into an accepted suggestion.
 async function readPayload(response: Response, onText: () => void) {
-  if (!response.body) return;
+  if (!response.body) fail("empty");
   const stream = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -96,7 +132,7 @@ async function readPayload(response: Response, onText: () => void) {
     while (true) {
       const { done, value } = await reader.read();
       size += value?.byteLength ?? 0;
-      if (size > 1_048_576) return;
+      if (size > 1_048_576) fail("too_large");
       buffer += decoder.decode(value, { stream: !done });
       if (stream) {
         const frames = buffer.split(/\r?\n\r?\n/);
@@ -105,27 +141,33 @@ async function readPayload(response: Response, onText: () => void) {
           const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:"))
             .map(line => line.slice(5).trimStart()).join("\n");
           if (!data) continue;
-          if (data === "[DONE]") return;
+          if (data === "[DONE]") fail("stream_interrupted");
           const event = JSON.parse(data);
-          if (["error", "response.failed", "response.incomplete", "response.refusal.delta", "response.refusal.done"].includes(event.type)) return;
+          if (typeof event?.type !== "string") fail("invalid_response");
+          if (event.type === "error" || event.type === "response.failed") fail("gateway_error");
+          if (event.type === "response.incomplete" || event.type === "response.cancelled") fail("incomplete");
+          if (event.type.startsWith("response.refusal.") || event.part?.type === "refusal") fail("refusal");
+          if (/^response\..*_call(?:[._]|$)/.test(event.type)) fail("tool");
           if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
             onText();
             deltas += event.delta;
           }
           if (event.type === "response.output_item.added" || event.type === "response.output_item.done") {
-            if (!["reasoning", "message"].includes(event.item?.type)) return;
+            checkItem(event.item, event.type === "response.output_item.done");
             if (event.type === "response.output_item.done" && event.item.type === "message") completedItems.push(event.item);
           }
           if (event.type === "response.completed") {
             const final = event.response;
-            if (!final || final.output?.length || final.output_text) return final;
+            if (!final || typeof final !== "object" || Array.isArray(final)) fail("invalid_response");
+            if (final.output !== undefined && !Array.isArray(final.output)) fail("invalid_response");
+            if (final.output?.length || final.output_text) return final;
             // Some compatible gateways return usage only in the terminal event.
             if (completedItems.length) return { ...final, output: completedItems };
             return { ...final, output_text: deltas };
           }
         }
       }
-      if (done) return stream ? undefined : JSON.parse(buffer);
+      if (done) return stream ? fail("stream_interrupted") : JSON.parse(buffer);
     }
   } finally {
     await reader.cancel().catch(() => {});
@@ -135,6 +177,7 @@ async function readPayload(response: Response, onText: () => void) {
 export async function predictDirect(connection: Connection, request: PredictionRequest, signal: AbortSignal) {
   const { provider, endpoint, headers } = connection;
   const start = Date.now();
+  let reading = false;
   try {
     if (signal.aborted) return "";
     const response = await fetch(endpoint, {
@@ -148,19 +191,21 @@ export async function predictDirect(connection: Connection, request: PredictionR
     const headersMs = Date.now() - start;
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      if (response.status === 401 || response.status === 403) throw new PredictionError("authFailed");
-      if (response.status === 429) throw new PredictionError("rateLimited");
-      throw new PredictionError("directFailed");
+      if (response.status === 401 || response.status === 403) throw new PredictionError("authFailed", "http", response.status);
+      if (response.status === 429) throw new PredictionError("rateLimited", "http", response.status);
+      throw new PredictionError("directFailed", "http", response.status);
     }
+    reading = true;
     let firstTextMs: number | undefined;
     const result = extract(provider, await readPayload(response, () => { firstTextMs ??= Date.now() - start; }));
     if (signal.aborted) return "";
-    if (!result?.text) throw new PredictionError("directFailed");
+    if (!result.text) fail("empty");
     // A misconfigured proxy can echo its request headers inside a successful message.
     const credential = headers.authorization?.slice("Bearer ".length) ?? headers["x-api-key"];
-    if (credential && result.text.includes(credential)) throw new PredictionError("directFailed");
+    if (credential && result.text.includes(credential)) fail("unsafe_output");
     const { usage } = result;
-    console.info("prediction.usage", {
+    logPrediction("usage", {
+      requestId: request.requestId,
       provider, headersMs, firstTextMs, requestMs: Date.now() - start,
       inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens,
       cachedInputTokens: usage?.input_tokens_details?.cached_tokens ?? usage?.cache_read_input_tokens,
@@ -170,6 +215,6 @@ export async function predictDirect(connection: Connection, request: PredictionR
   } catch (error) {
     if (signal.aborted) return "";
     if (error instanceof PredictionError) throw error;
-    throw new PredictionError("directFailed");
+    return fail(error instanceof SyntaxError ? "invalid_json" : reading ? "stream_interrupted" : "network");
   }
 }

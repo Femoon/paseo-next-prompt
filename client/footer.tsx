@@ -5,9 +5,9 @@ import {
   defineTranslations, useTranslation, useAgent, useComposers, useSubscription, useSettings,
   type PluginChatFooterItemProps, type PluginClientContext,
 } from "@getpaseo/plugin/client";
-import { interaction, preferences, predictions, type PredictionEvent } from "../shared/settings";
+import { interaction, preferences, predictions, type PredictionEvent, type InteractionAction } from "../shared/settings";
 import { feedback } from "./messages";
-import { showPending } from "./feedback";
+import { showPending, showSuggestion } from "./feedback";
 import type { Preferences } from "../shared/settings";
 import { mountGhost } from "./ghost";
 
@@ -69,11 +69,27 @@ function Suggestion({ values, agentId, theme, client, idle, layout, draft }: Sug
   const visible = live && idle && event.type !== "clear" && draft === "";
   const displayed = useRef<PredictionEvent | null>(null);
   const inline = live && idle && layout.platform === "web" && event.type === "suggest" && fallback !== event;
+  function record(action: InteractionAction, rank = index) {
+    if (event.type !== "suggest") return;
+    void client.rpc(interaction, { agentId, turnId: event.turnId, subscriptionId: event.subscriptionId, action, index: rank })
+      .catch(() => console.warn("prediction.metric_failed"));
+  }
+  const checked = useRef<PredictionEvent>(undefined);
+  useLayoutEffect(() => {
+    record("received");
+  }, [event]);
+  useLayoutEffect(() => {
+    // Connecting is a normal subscription transition. Wait for a live subscription.
+    if (!live || event.type !== "suggest" || checked.current === event) return;
+    checked.current = event;
+    if (!idle || draft !== "") record(!idle ? "blocked_busy" : "blocked_draft");
+  }, [event, live, idle, draft]);
   const androidPreview = visible && layout.platform === "android" && event.type === "suggest" && fallback !== event;
   useLayoutEffect(() => {
     if (!androidPreview) return;
     const restore = previewAndroidPrompt(anchor.current, text);
     if (!restore) setFallback(event);
+    else record("shown");
     return restore;
   }, [androidPreview, event, text, agentId]);
   const pending = visible && event.type === "pending";
@@ -82,14 +98,14 @@ function Suggestion({ values, agentId, theme, client, idle, layout, draft }: Sug
   useLayoutEffect(() => {
     if (webPending) return showPending(anchor.current, values.effect, caption);
   }, [webPending, values.effect, caption, agentId]);
-  function record(action: "shown" | "cycled" | "accepted" | "dismissed", rank = index) {
-    if (event.type !== "suggest") return;
-    void client.rpc(interaction, { agentId, turnId: event.turnId, action, index: rank })
-      .catch(() => console.warn("prediction.metric_failed"));
-  }
+  const webSuggest = visible && event.type === "suggest" && layout.platform === "web";
   useLayoutEffect(() => {
-    if (visible) record("shown");
-  }, [visible, event]);
+    if (webSuggest) return showSuggestion(anchor.current);
+  }, [webSuggest, event, agentId]);
+  const footerVisible = visible && !inline && !androidPreview && event.type === "suggest";
+  useLayoutEffect(() => {
+    if (footerVisible) record("shown");
+  }, [footerVisible, event]);
   function cycle() {
     if (event.type !== "suggest") return;
     record("cycled");
@@ -135,7 +151,7 @@ function Suggestion({ values, agentId, theme, client, idle, layout, draft }: Sug
   useLayoutEffect(() => {
     if (!inline || event.type !== "suggest") return;
     const overlay = mountGhost(anchor.current, event.choices, {
-      accept, dismiss, index,
+      accept, dismiss, index, shown: () => record("shown"),
       cycle: rank => record("cycled", rank),
       colors: theme.colors,
       all: t("all"),

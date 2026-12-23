@@ -6,6 +6,7 @@ import type { Connection } from "../server/connections";
 import { predictDirect } from "../server/direct";
 
 const request = {
+  requestId: "test-request",
   model: "selected-model", instructions: "Predict the next message.", effort: "low",
   prompt: '[{"role":"user","text":"先看看"}]', candidateCount: 1,
 };
@@ -49,6 +50,7 @@ test("Responses sends only a user prompt and instructions and accepts the final 
     assert.equal(body.tools, undefined);
     assert.equal(body.previous_response_id, undefined);
     assert.equal(body.reasoning.effort, "low");
+    assert.equal(body.max_output_tokens, 256 + 256);
     assert.equal(body.input.length, 1);
     assert.equal(body.input[0].role, "user");
     assert.ok(body.input[0].content[0].text.includes(request.prompt));
@@ -182,4 +184,26 @@ test("aborting a prediction cancels an in-flight body read and skips pre-aborted
   assert.equal(await predictDirect(connection, request, controller.signal), "");
   assert.equal(await predictDirect(connection, request, controller.signal), "");
   assert.equal(count, 1);
+});
+
+test("contradictory completion cannot override refusal, incomplete output or tool events", async t => {
+  let event: unknown;
+  const connection = await listen(t, (_req, res) => {
+    res.setHeader("content-type", "text/event-stream");
+    res.write("data: " + JSON.stringify(event) + "\n\n");
+    res.end('data: {"type":"response.completed","response":{"status":"completed","output_text":"unsafe"}}\n\n');
+  });
+  const cases = [
+    [{ type: "response.output_item.done", item: { type: "message", status: "incomplete" } }, "incomplete"],
+    [{ type: "response.output_item.done", item: { type: "message", content: [{ type: "refusal" }] } }, "refusal"],
+    [{ type: "response.content_part.added", part: { type: "refusal" } }, "refusal"],
+    [{ type: "response.function_call_arguments.delta", delta: "private" }, "tool"],
+    [{ type: "response.output_item.done", item: { type: "function_call" } }, "tool"],
+    [{ type: "response.incomplete" }, "incomplete"],
+  ] as const;
+  for (const [frame, detail] of cases) {
+    event = frame;
+    await assert.rejects(predictDirect(connection, request, new AbortController().signal),
+      { reason: "directFailed", detail });
+  }
 });

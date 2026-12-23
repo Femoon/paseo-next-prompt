@@ -1,3 +1,4 @@
+import type { FailureDetail } from "./log";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -7,7 +8,7 @@ import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { DirectProvider, gatewayStatus, PredictionProblem } from "../shared/settings";
 
 export class PredictionError extends Error {
-  constructor(readonly reason: PredictionProblem) {
+  constructor(readonly reason: PredictionProblem, readonly detail?: FailureDetail, readonly httpStatus?: number) {
     super(reason);
   }
 }
